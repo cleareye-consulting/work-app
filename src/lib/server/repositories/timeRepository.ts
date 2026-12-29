@@ -1,34 +1,6 @@
 import { query, pool } from '$lib/server/db';
 import type { TimeEntry, TimeTrackingStatus } from '../../../types';
 
-export async function getTimeEntriesByClientAndRange(
-	clientId: number,
-	startDate: string,
-	endDate: string
-): Promise<TimeEntry[]> {
-	const res = await query<{
-		id: number;
-		work_item_id: number;
-		client_id: number;
-		start_time: Date;
-		end_time: Date | null;
-	}>(
-		`SELECT te.id, te.work_item_id, wi.client_id, te.start_time, te.end_time 
-         FROM time_entries te
-         JOIN work_items wi ON te.work_item_id = wi.id
-         WHERE wi.client_id = $1 AND te.start_time BETWEEN $2 AND $3`,
-		[clientId, startDate, endDate]
-	);
-
-	return res.rows.map((row) => ({
-		id: row.id,
-		workItemId: row.work_item_id,
-		clientId: row.client_id,
-		startTime: row.start_time.toISOString(),
-		endTime: row.end_time?.toISOString()
-	}));
-}
-
 /** Gets completed and currently-running spans that overlap the supplied half-open range. */
 export async function getTimeEntriesOverlappingClientRange(
 	clientId: number,

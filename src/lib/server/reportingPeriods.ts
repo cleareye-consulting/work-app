@@ -92,3 +92,18 @@ export function getRecentCalendarMonths(count: number, now = new Date()) {
 		};
 	});
 }
+
+/**
+ * The half-open billing period containing `now` (offset 0), or an earlier one (offset -1, ...).
+ * Periods run from midnight on the billing start day (1-28) in the report time zone.
+ */
+export function getBillingPeriodRange(billingStartDay: number, offset = 0, now = new Date()) {
+	const local = zonedParts(now);
+	const month = local.month + offset - (local.day < billingStartDay ? 1 : 0);
+	const startDay = dateForLocalDay(local.year, month, billingStartDay);
+	const endDay = dateForLocalDay(local.year, month + 1, billingStartDay);
+	return {
+		start: zonedMidnight(startDay.year, startDay.month, startDay.day),
+		end: zonedMidnight(endDay.year, endDay.month, endDay.day)
+	};
+}

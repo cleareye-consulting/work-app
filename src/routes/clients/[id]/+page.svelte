@@ -70,7 +70,7 @@ function handlePeriodChange() {
 				Time Tracking
 			</h3>
 			<span class="text-gray-500 text-sm">
-				{new Date(data.startDate).toLocaleDateString()} - {new Date(data.endDate).toLocaleDateString()}
+				{data.periodLabel}
 			</span>
 		</div>
 		<form bind:this={form} method="GET" class="flex gap-4 items-center">
@@ -82,7 +82,7 @@ function handlePeriodChange() {
 					checked={data.period !== 'last-month'} 
 					onchange={handlePeriodChange}
 				/>
-				This Month
+				Current period
 			</label>
 			<label class="flex items-center gap-2 cursor-pointer">
 				<input 
@@ -92,33 +92,42 @@ function handlePeriodChange() {
 					checked={data.period === 'last-month'} 
 					onchange={handlePeriodChange}
 				/>
-				Last Month
+				Previous period
 			</label>
 		</form>
 	</div>
 
-	{#if data.monthlyTimeSummary.length > 0}
+	{#if data.timeSummary.length > 0}
 		<div class="bg-white border border-gray-300 rounded-lg overflow-hidden">
-			<div class="grid grid-cols-4 bg-gray-50 border-b border-gray-300 font-bold py-2 px-4">
+			<div class="grid grid-cols-5 bg-gray-50 border-b border-gray-300 font-bold py-2 px-4">
 				<div class="col-span-3">Work Item</div>
-				<div class="text-right">Hours</div>
+				<div class="text-right">Direct</div>
+				<div class="text-right">With sub-items</div>
 			</div>
 			<div class="divide-y divide-gray-200">
-				{#each data.monthlyTimeSummary as node (node.workItemId)}
+				{#each data.timeSummary as node (node.workItemId)}
 					{@render timeRow(node, 0)}
 				{/each}
 			</div>
+			<div class="grid grid-cols-5 bg-gray-50 border-t-2 border-gray-300 font-bold py-2 px-4">
+				<div class="col-span-4">Total for period</div>
+				<div class="text-right font-mono">{data.grandTotalHours.toFixed(2)}</div>
+			</div>
 		</div>
+		{#if data.hasRunningEntry}
+			<p class="text-gray-500 text-sm mt-2">Includes a running timer, counted up to when this page loaded.</p>
+		{/if}
 	{:else}
-		<p class="text-gray-500 italic">No time entries for {data.period === 'last-month' ? 'last' : 'this'} month.</p>
+		<p class="text-gray-500 italic">No time entries for the {data.period === 'last-month' ? 'previous' : 'current'} period.</p>
 	{/if}
 </div>
 
 {#snippet timeRow(node: TimeSummaryNode, depth: number)}
-	<div class="grid grid-cols-4 py-2 px-4 hover:bg-gray-50 items-center">
+	<div class="grid grid-cols-5 py-2 px-4 hover:bg-gray-50 items-center">
 		<div class="col-span-3 truncate" style="padding-left: {depth * 1.5}rem">
 			<A href="/work-items/{node.workItemId}">{node.workItemName}</A>
 		</div>
+		<div class="text-right font-mono text-gray-500">{node.directHours.toFixed(2)}</div>
 		<div class="text-right font-mono">{node.totalHours.toFixed(2)}</div>
 	</div>
 	{#each node.children.sort((a, b) => a.workItemId - b.workItemId) as child (child.workItemId)}
