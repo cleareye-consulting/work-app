@@ -1,8 +1,10 @@
 import { getClientById, updateClient } from '$lib/server/repositories/clientRepository';
 import type { Client } from '../../../types';
 import { redirect } from '@sveltejs/kit';
-import { getTimeEntriesByClientAndRange } from '$lib/server/repositories/timeRepository';
+import { getTimeEntriesOverlappingClientRange } from '$lib/server/repositories/timeRepository';
 import { getWorkItemById } from '$lib/server/repositories/workItemRepository';
+import { getBillingPeriodRange, REPORT_TIME_ZONE } from '$lib/server/reportingPeriods';
+import { getDirectHours, roundHours } from '$lib/server/timeSummary';
 
 export async function load({ params, url }) {
 	const id = params.id;
@@ -10,50 +12,15 @@ export async function load({ params, url }) {
 
 	const period = url.searchParams.get('period') || 'this-month';
 	const now = new Date();
-	const billingStartDay = client.billingStartDayOfMonth || 1;
-	let startOfMonth: Date;
-	let endOfMonth: Date;
-
-	if (period === 'last-month') {
-		if (now.getDate() >= billingStartDay) {
-			// This month started on billingStartDay of this month.
-			// Last month started on billingStartDay of last month.
-			startOfMonth = new Date(now.getFullYear(), now.getMonth() - 1, billingStartDay);
-			endOfMonth = new Date(now.getFullYear(), now.getMonth(), billingStartDay - 1, 23, 59, 59, 999);
-		} else {
-			// This month started on billingStartDay of last month.
-			// Last month started on billingStartDay of 2 months ago.
-			startOfMonth = new Date(now.getFullYear(), now.getMonth() - 2, billingStartDay);
-			endOfMonth = new Date(now.getFullYear(), now.getMonth() - 1, billingStartDay - 1, 23, 59, 59, 999);
-		}
-	} else {
-		if (now.getDate() >= billingStartDay) {
-			// This month started on billingStartDay of this month.
-			startOfMonth = new Date(now.getFullYear(), now.getMonth(), billingStartDay);
-			endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, billingStartDay - 1, 23, 59, 59, 999);
-		} else {
-			// This month started on billingStartDay of last month.
-			startOfMonth = new Date(now.getFullYear(), now.getMonth() - 1, billingStartDay);
-			endOfMonth = new Date(now.getFullYear(), now.getMonth(), billingStartDay - 1, 23, 59, 59, 999);
-		}
-	}
-
-	const timeEntries = await getTimeEntriesByClientAndRange(
-		+id,
-		startOfMonth.toISOString(),
-		endOfMonth.toISOString()
+	const { start, end } = getBillingPeriodRange(
+		client.billingStartDayOfMonth || 1,
+		period === 'last-month' ? -1 : 0,
+		now
 	);
 
-	const timeByWorkItem: Record<number, number> = {};
-	for (const entry of timeEntries) {
-		if (entry.startTime && entry.endTime) {
-			const start = new Date(entry.startTime).getTime();
-			const end = new Date(entry.endTime).getTime();
-			const durationHours = (end - start) / (1000 * 60 * 60);
-
-			timeByWorkItem[entry.workItemId] = (timeByWorkItem[entry.workItemId] || 0) + durationHours;
-		}
-	}
+	const timeEntries = await getTimeEntriesOverlappingClientRange(+id, start, end);
+	const directHours = getDirectHours(timeEntries, start, end, now);
+	const hasRunningEntry = timeEntries.some((entry) => !entry.endTime);
 
 	interface TimeSummaryNode {
 		workItemId: number;
@@ -75,7 +42,7 @@ export async function load({ params, url }) {
 			const node: TimeSummaryNode = {
 				workItemId,
 				workItemName: wi.name,
-				directHours: timeByWorkItem[workItemId] || 0,
+				directHours: directHours.get(workItemId) ?? 0,
 				totalHours: 0,
 				parentId: wi.parentId && wi.parentId !== 0 ? wi.parentId : undefined,
 				children: []
@@ -93,8 +60,8 @@ export async function load({ params, url }) {
 	}
 
 	// 1. Build all necessary nodes
-	for (const workItemId of Object.keys(timeByWorkItem)) {
-		await ensureNode(+workItemId);
+	for (const workItemId of directHours.keys()) {
+		await ensureNode(workItemId);
 	}
 
 	// 2. Link children to parents
@@ -113,28 +80,33 @@ export async function load({ params, url }) {
 		for (const child of node.children) {
 			total += calculateTotalHours(child);
 		}
-		node.totalHours = Math.round(total * 100) / 100;
-		return total;
+		node.totalHours = roundHours(total);
+		return node.totalHours;
 	}
 
 	for (const root of rootNodes) {
 		calculateTotalHours(root);
 	}
 
-	// 4. Flatten for easier rendering or keep as tree
-	// The user asked for a specific format which looks like a tree.
-	// Let's provide the root nodes.
-	
-	const monthlyTimeSummary = rootNodes
+	const timeSummary = rootNodes
 		.filter(node => node.totalHours > 0)
 		.sort((a, b) => a.workItemId - b.workItemId);
+	const grandTotalHours = roundHours(timeSummary.reduce((sum, node) => sum + node.totalHours, 0));
+
+	const dateFormat = new Intl.DateTimeFormat('en-US', {
+		timeZone: REPORT_TIME_ZONE,
+		month: 'short',
+		day: 'numeric',
+		year: 'numeric'
+	});
 
 	return {
 		client,
-		monthlyTimeSummary,
+		timeSummary,
+		grandTotalHours,
+		hasRunningEntry,
 		period,
-		startDate: startOfMonth.toISOString(),
-		endDate: endOfMonth.toISOString()
+		periodLabel: `${dateFormat.format(start)} – ${dateFormat.format(new Date(end.getTime() - 1))}`
 	};
 }
 
