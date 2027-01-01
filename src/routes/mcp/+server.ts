@@ -15,7 +15,9 @@ import {
 	addWorkItemDocument,
 	getChildWorkItems,
 	getWorkItemById,
+	getWorkItemDocumentById,
 	updateWorkItem,
+	updateWorkItemDocument,
 	workItemExists
 } from '$lib/server/repositories/workItemRepository';
 import { generateDocumentSummary } from '$lib/server/ai';
@@ -247,15 +249,15 @@ const handler = createMcpHandler(() => {
 	server.registerTool(
 		'add_work_item_note',
 		{
-			description: 'Add a Markdown note as a document to an existing work item.',
-			inputSchema: z.object({
+			description:
+				'Add a Markdown document to a work item. Its name is the creation timestamp and its summary is generated automatically.',
+			inputSchema: z.strictObject({
 				workItemId: z.number().int().positive(),
-				name: z.string().trim().min(1).max(200),
 				content: z.string().trim().min(1).max(200_000)
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
 		},
-		async ({ workItemId, name, content }) => {
+		async ({ workItemId, content }) => {
 			if (!(await workItemExists(workItemId))) {
 				return {
 					isError: true,
@@ -263,6 +265,7 @@ const handler = createMcpHandler(() => {
 				};
 			}
 
+			const name = new Date().toISOString();
 			const summary = await generateDocumentSummary(content);
 			const documentId = await addWorkItemDocument({
 				workItemId,
@@ -279,6 +282,50 @@ const handler = createMcpHandler(() => {
 							workItemId,
 							documentId,
 							name,
+							summary,
+							url: `/work-items/${workItemId}/documents/${documentId}`
+						})
+					}
+				]
+			};
+		}
+	);
+	server.registerTool(
+		'update_work_item_note',
+		{
+			description:
+				'Update a work item Markdown document. Its name is preserved and its summary is regenerated automatically.',
+			inputSchema: z.strictObject({
+				workItemId: z.number().int().positive(),
+				documentId: z.number().int().positive(),
+				content: z.string().trim().min(1).max(200_000)
+			}),
+			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false }
+		},
+		async ({ workItemId, documentId, content }) => {
+			let document;
+			try {
+				document = await getWorkItemDocumentById(workItemId, documentId);
+			} catch (error) {
+				if (!(error instanceof Error) || error.message !== 'Work item document not found')
+					throw error;
+				return {
+					isError: true,
+					content: [
+						{ type: 'text', text: `Document ${documentId} not found on work item ${workItemId}.` }
+					]
+				};
+			}
+			const summary = await generateDocumentSummary(content);
+			await updateWorkItemDocument({ ...document, content, summary });
+			return {
+				content: [
+					{
+						type: 'text',
+						text: JSON.stringify({
+							workItemId,
+							documentId,
+							name: document.name,
 							summary,
 							url: `/work-items/${workItemId}/documents/${documentId}`
 						})

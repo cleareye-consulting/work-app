@@ -9,9 +9,11 @@ vi.mock('$lib/server/repositories/workItemRepository', () => ({
 	workItemExists: vi.fn(),
 	addWorkItem: vi.fn(),
 	addWorkItemDocument: vi.fn(),
+	getWorkItemDocumentById: vi.fn(),
 	getWorkItemById: vi.fn(),
 	getChildWorkItems: vi.fn(),
-	updateWorkItem: vi.fn()
+	updateWorkItem: vi.fn(),
+	updateWorkItemDocument: vi.fn()
 }));
 vi.mock('$lib/server/ai', () => ({ generateDocumentSummary: vi.fn() }));
 vi.mock('$lib/server/repositories/clientRepository', () => ({ getClientName: vi.fn() }));
@@ -22,7 +24,9 @@ import {
 	addWorkItemDocument,
 	getChildWorkItems,
 	getWorkItemById,
+	getWorkItemDocumentById,
 	updateWorkItem,
+	updateWorkItemDocument,
 	workItemExists
 } from '$lib/server/repositories/workItemRepository';
 import { generateDocumentSummary } from '$lib/server/ai';
@@ -33,9 +37,11 @@ const mockedGetContext = vi.mocked(getWorkItemContext);
 const mockedWorkItemExists = vi.mocked(workItemExists);
 const mockedAddItem = vi.mocked(addWorkItem);
 const mockedAddDocument = vi.mocked(addWorkItemDocument);
+const mockedGetDocument = vi.mocked(getWorkItemDocumentById);
 const mockedGetItem = vi.mocked(getWorkItemById);
 const mockedGetChildren = vi.mocked(getChildWorkItems);
 const mockedUpdateItem = vi.mocked(updateWorkItem);
+const mockedUpdateDocument = vi.mocked(updateWorkItemDocument);
 const mockedGenerateSummary = vi.mocked(generateDocumentSummary);
 const mockedGetClientName = vi.mocked(getClientName);
 
@@ -71,9 +77,11 @@ beforeEach(() => {
 	mockedWorkItemExists.mockReset();
 	mockedAddItem.mockReset();
 	mockedAddDocument.mockReset();
+	mockedGetDocument.mockReset();
 	mockedGetItem.mockReset();
 	mockedGetChildren.mockReset();
 	mockedUpdateItem.mockReset();
+	mockedUpdateDocument.mockReset();
 	mockedGenerateSummary.mockReset();
 	mockedGetClientName.mockReset();
 });
@@ -344,7 +352,7 @@ it('serves a work item context through MCP with a valid token', async () => {
 	expect(mockedGetContext).toHaveBeenCalledWith(42);
 });
 
-it('adds a Markdown note through MCP and returns its document ID', async () => {
+it('adds a timestamped Markdown note through MCP and returns its document ID', async () => {
 	mockedWorkItemExists.mockResolvedValue(true);
 	mockedGenerateSummary.mockResolvedValue('Short summary');
 	mockedAddDocument.mockResolvedValue(123);
@@ -352,7 +360,6 @@ it('adds a Markdown note through MCP and returns its document ID', async () => {
 	const response = await POST({
 		request: request(`Bearer ${token}`, 'add_work_item_note', {
 			workItemId: 42,
-			name: 'Implementation note',
 			content: '## Detail\nCompleted the first step.'
 		})
 	} as never);
@@ -361,15 +368,71 @@ it('adds a Markdown note through MCP and returns its document ID', async () => {
 	expect(mockedGenerateSummary).toHaveBeenCalledWith('## Detail\nCompleted the first step.');
 	expect(mockedAddDocument).toHaveBeenCalledWith({
 		workItemId: 42,
-		name: 'Implementation note',
+		name: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
 		type: 'text/markdown',
 		content: '## Detail\nCompleted the first step.',
 		summary: 'Short summary'
 	});
 	expect(JSON.parse((await result(response)).result.content[0].text)).toMatchObject({
 		workItemId: 42,
-		documentId: 123
+		documentId: 123,
+		name: mockedAddDocument.mock.calls[0][0].name,
+		summary: 'Short summary'
 	});
+});
+
+it('updates a note while retaining its name and regenerating its summary', async () => {
+	mockedGetDocument.mockResolvedValue({
+		id: 123,
+		workItemId: 42,
+		name: '2026-12-30T12:00:00.000Z',
+		type: 'text/markdown',
+		content: 'Old content',
+		summary: 'Old summary'
+	});
+	mockedGenerateSummary.mockResolvedValue('Updated summary');
+
+	const response = await result(
+		await POST({
+			request: request(`Bearer ${token}`, 'update_work_item_note', {
+				workItemId: 42,
+				documentId: 123,
+				content: 'Updated content'
+			})
+		} as never)
+	);
+	expect(mockedGetDocument).toHaveBeenCalledWith(42, 123);
+	expect(mockedGenerateSummary).toHaveBeenCalledWith('Updated content');
+	expect(mockedUpdateDocument).toHaveBeenCalledWith({
+		id: 123,
+		workItemId: 42,
+		name: '2026-12-30T12:00:00.000Z',
+		type: 'text/markdown',
+		content: 'Updated content',
+		summary: 'Updated summary'
+	});
+	expect(JSON.parse(response.result.content[0].text)).toMatchObject({
+		workItemId: 42,
+		documentId: 123,
+		name: '2026-12-30T12:00:00.000Z',
+		summary: 'Updated summary'
+	});
+});
+
+it('does not update a missing note', async () => {
+	mockedGetDocument.mockRejectedValue(new Error('Work item document not found'));
+	const response = await result(
+		await POST({
+			request: request(`Bearer ${token}`, 'update_work_item_note', {
+				workItemId: 42,
+				documentId: 999,
+				content: 'Updated content'
+			})
+		} as never)
+	);
+	expect(response.result.isError).toBe(true);
+	expect(mockedGenerateSummary).not.toHaveBeenCalled();
+	expect(mockedUpdateDocument).not.toHaveBeenCalled();
 });
 
 it('does not create a note when the work item is missing or content is blank', async () => {
@@ -378,7 +441,6 @@ it('does not create a note when the work item is missing or content is blank', a
 		await POST({
 			request: request(`Bearer ${token}`, 'add_work_item_note', {
 				workItemId: 999,
-				name: 'Note',
 				content: 'Text'
 			})
 		} as never)
@@ -389,7 +451,6 @@ it('does not create a note when the work item is missing or content is blank', a
 		await POST({
 			request: request(`Bearer ${token}`, 'add_work_item_note', {
 				workItemId: 42,
-				name: 'Note',
 				content: '  '
 			})
 		} as never)
@@ -403,7 +464,6 @@ it('does not create a note without the bearer token', async () => {
 	const response = await POST({
 		request: request(undefined, 'add_work_item_note', {
 			workItemId: 42,
-			name: 'Note',
 			content: 'Text'
 		})
 	} as never);
