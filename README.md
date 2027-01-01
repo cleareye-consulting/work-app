@@ -50,9 +50,11 @@ are preserved; set a custom field to `null` to clear it. Name and description
 cannot be edited through MCP. Type, status, custom field, and hierarchy values
 are validated before saving. Moving an item to another client moves its descendants
 and time entries with it. `add_work_item_note` adds a Markdown document
-to an existing work item from a title and content, generates its summary, and
-records a change event. The endpoint requires a bearer token; the browser
-continues to use Google sign-in.
+to an existing work item from its content, names it with the current ISO timestamp,
+generates its summary, and records a change event. `update_work_item_note` takes
+the work item ID, document ID, and new content. It preserves the document name,
+regenerates the summary, and records a change event. The endpoint requires a
+bearer token; the browser continues to use Google sign-in.
 
 When you are ready to enable it, generate a token with `openssl rand -hex 32`.
 Put that value in this app's ignored `.env` file as `WORK_APP_MCP_TOKEN=...`,
