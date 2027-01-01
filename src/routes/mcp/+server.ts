@@ -25,6 +25,57 @@ import { getClientName } from '$lib/server/repositories/clientRepository';
 import { workItemStatuses, workItemTypes } from '$lib/server/utils';
 import type { RequestHandler } from './$types';
 
+const typeNames = Object.keys(workItemTypes);
+
+const typeRules = Object.entries(workItemTypes)
+	.map(([type, { parentTypes, customFields }]) => {
+		const parents = parentTypes.map((p) => (p === '_CLIENT_' ? 'top level' : p)).join('/');
+		const fields = customFields
+			.map((f) => {
+				const values = f.values ? `: ${f.values.join('|')}` : '';
+				return `${f.name} (${f.type}${values}${f.required ? ', required' : ''})`;
+			})
+			.join(', ');
+		return `${type} under ${parents}${fields ? `, custom fields ${fields}` : ''}`;
+	})
+	.join('; ');
+
+const customFieldsSchema = z
+	.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+	.optional();
+
+/** Applies custom field changes to `current`; a null value clears a field. */
+function applyCustomFields(
+	type: string,
+	current: Record<string, unknown>,
+	changes: Record<string, string | number | boolean | null>
+): { fields: Record<string, unknown> } | { error: string } {
+	const definitions = workItemTypes[type].customFields;
+	const fields = { ...current };
+	for (const [key, value] of Object.entries(changes)) {
+		const definition = definitions.find((field) => field.name === key);
+		if (!definition) return { error: `${key} is not a custom field on ${type}.` };
+		if (value === null) {
+			if (definition.required) return { error: `${key} is required on ${type}.` };
+			delete fields[key];
+			continue;
+		}
+		if (definition.type === 'number' ? typeof value !== 'number' : typeof value !== 'string') {
+			return { error: `${key} must be a ${definition.type}.` };
+		}
+		if (definition.values && !definition.values.includes(value as never)) {
+			return { error: `${key} must be one of: ${definition.values.join(', ')}.` };
+		}
+		fields[key] = value;
+	}
+	for (const field of definitions) {
+		if (field.required && (fields[field.name] === undefined || fields[field.name] === '')) {
+			return { error: `${field.name} is required on ${type}.` };
+		}
+	}
+	return { fields };
+}
+
 const handler = createMcpHandler(() => {
 	const server = new McpServer({ name: 'cleareye-work-app', version: '1.0.0' });
 	server.registerTool(
@@ -49,42 +100,58 @@ const handler = createMcpHandler(() => {
 	server.registerTool(
 		'add_work_item',
 		{
-			description:
-				'Create a STORY under a FEATURE, or an NFR or BUG under a parent allowed by the work item type rules. Starts in NEW status. Use update_work_item afterward to set custom fields.',
+			description: `Create a work item in NEW status. Give parentId for a child item (the client is taken from the parent), or clientId for a top-level item. Allowed parents and custom fields by type: ${typeRules}.`,
 			inputSchema: z.strictObject({
-				type: z.enum(['STORY', 'NFR', 'BUG']),
-				parentId: z.number().int().positive(),
+				type: z.enum(typeNames),
+				parentId: z.number().int().positive().optional(),
+				clientId: z.number().int().positive().optional(),
 				name: z.string().trim().min(1).max(200),
-				description: z.string().max(200_000).optional()
+				description: z.string().max(200_000).optional(),
+				customFields: customFieldsSchema
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
 		},
-		async ({ type, parentId, name, description }) => {
-			if (!(await workItemExists(parentId))) {
-				return {
-					isError: true,
-					content: [{ type: 'text', text: `Parent work item ${parentId} not found.` }]
-				};
+		async ({ type, parentId, clientId, name, description, customFields }) => {
+			const error = (message: string) => ({
+				isError: true,
+				content: [{ type: 'text' as const, text: message }]
+			});
+			const { parentTypes } = workItemTypes[type];
+			let client: { clientId: number; clientName: string };
+			if (parentId !== undefined) {
+				if (!(await workItemExists(parentId))) {
+					return error(`Parent work item ${parentId} not found.`);
+				}
+				const parent = await getWorkItemById(parentId);
+				if (!parentTypes.includes(parent.type)) {
+					return error(`${type} cannot be created under a ${parent.type}.`);
+				}
+				if (clientId !== undefined && clientId !== parent.clientId) {
+					return error('Parent and child must belong to the same client.');
+				}
+				client = { clientId: parent.clientId, clientName: parent.clientName };
+			} else {
+				if (!parentTypes.includes('_CLIENT_')) {
+					return error(`${type} requires a parent work item.`);
+				}
+				if (clientId === undefined) return error('Provide parentId or clientId.');
+				try {
+					client = { clientId, clientName: await getClientName(clientId) };
+				} catch {
+					return error(`Client ${clientId} not found.`);
+				}
 			}
-			const parent = await getWorkItemById(parentId);
-			if (
-				!workItemTypes[type].parentTypes.includes(parent.type) ||
-				(type === 'STORY' && parent.type !== 'FEATURE')
-			) {
-				return {
-					isError: true,
-					content: [{ type: 'text', text: `${type} cannot be created under a ${parent.type}.` }]
-				};
-			}
+			const applied = applyCustomFields(type, {}, customFields ?? {});
+			if ('error' in applied) return error(applied.error);
+
 			const workItemId = await addWorkItem({
 				name,
 				description,
 				type,
 				status: 'NEW',
-				clientId: parent.clientId,
-				clientName: parent.clientName,
+				...client,
 				parentId,
-				customFields: {}
+				customFields: applied.fields
 			});
 			return {
 				content: [
@@ -94,8 +161,9 @@ const handler = createMcpHandler(() => {
 							workItemId,
 							type,
 							status: 'NEW',
-							clientId: parent.clientId,
-							parentId,
+							clientId: client.clientId,
+							parentId: parentId ?? null,
+							customFields: applied.fields,
 							url: `/work-items/${workItemId}`
 						})
 					}
@@ -114,9 +182,7 @@ const handler = createMcpHandler(() => {
 				type: z.string().optional(),
 				clientId: z.number().int().positive().optional(),
 				parentId: z.number().int().positive().nullable().optional(),
-				customFields: z
-					.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-					.optional()
+				customFields: customFieldsSchema
 			}),
 			annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
 		},
@@ -188,37 +254,16 @@ const handler = createMcpHandler(() => {
 					);
 			}
 
-			const allowedFields = new Map(typeInfo.customFields.map((field) => [field.name, field]));
-			const nextFields: Record<string, unknown> =
+			const allowedFields = new Set(typeInfo.customFields.map((field) => field.name));
+			const keptFields =
 				type !== undefined && type !== item.type
 					? Object.fromEntries(
 							Object.entries(item.customFields).filter(([key]) => allowedFields.has(key))
 						)
-					: { ...item.customFields };
-			for (const [key, value] of Object.entries(customFields ?? {})) {
-				const definition = allowedFields.get(key);
-				if (!definition) return error(`${key} is not a custom field on ${nextType}.`);
-				if (value === null) {
-					if (definition.required) return error(`${key} is required on ${nextType}.`);
-					delete nextFields[key];
-					continue;
-				}
-				if (definition.type === 'number' ? typeof value !== 'number' : typeof value !== 'string') {
-					return error(`${key} must be a ${definition.type}.`);
-				}
-				if (definition.values && !definition.values.includes(value as never)) {
-					return error(`${key} must be one of: ${definition.values.join(', ')}.`);
-				}
-				nextFields[key] = value;
-			}
-			for (const field of typeInfo.customFields) {
-				if (
-					field.required &&
-					(nextFields[field.name] === undefined || nextFields[field.name] === '')
-				) {
-					return error(`${field.name} is required on ${nextType}.`);
-				}
-			}
+					: item.customFields;
+			const applied = applyCustomFields(nextType, keptFields, customFields ?? {});
+			if ('error' in applied) return error(applied.error);
+			const nextFields = applied.fields;
 
 			await updateWorkItem({
 				...item,
