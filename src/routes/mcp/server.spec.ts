@@ -132,36 +132,81 @@ it.each([
 	});
 });
 
-it.each(['PROJECT', 'FEATURE', 'EPIC', 'TASK', 'ISSUE'])('rejects creation of %s', async (type) => {
-	const response = await result(
-		await POST({
-			request: request(`Bearer ${token}`, 'add_work_item', { type, parentId: 7, name: 'No' })
-		} as never)
+const parentOfType = (type: string) => ({
+	id: 7,
+	name: 'Parent',
+	type,
+	status: 'NEW',
+	clientId: 3,
+	clientName: 'Client',
+	customFields: {}
+});
+
+async function addItem(args: Record<string, unknown>) {
+	return result(
+		await POST({ request: request(`Bearer ${token}`, 'add_work_item', args) } as never)
 	);
-	expect(response.error ?? response.result?.isError).toBeTruthy();
+}
+
+it.each([
+	['FEATURE', 'PROJECT', undefined],
+	['EPIC', 'FEATURE', { rank: 1 }],
+	['STORY', 'EPIC', { points: 3, acceptanceCriteria: 'Done' }],
+	['STORY', 'PROJECT', undefined],
+	['TASK', 'STORY', undefined],
+	['ISSUE', 'NFR', undefined]
+])('creates a %s under a %s', async (type, parentType, customFields) => {
+	mockedWorkItemExists.mockResolvedValue(true);
+	mockedGetItem.mockResolvedValue(parentOfType(parentType));
+	mockedAddItem.mockResolvedValue(42);
+	const response = await addItem({ type, parentId: 7, name: 'New', customFields });
+	expect(response.result.isError).toBeFalsy();
+	expect(mockedAddItem).toHaveBeenCalledWith(
+		expect.objectContaining({
+			type,
+			parentId: 7,
+			clientId: 3,
+			customFields: customFields ?? {}
+		})
+	);
+});
+
+it.each(['PROJECT', 'TASK', 'ISSUE'])('creates a top-level %s for a client', async (type) => {
+	mockedGetClientName.mockResolvedValue('Client');
+	mockedAddItem.mockResolvedValue(42);
+	const response = await addItem({ type, clientId: 3, name: 'New' });
+	expect(response.result.isError).toBeFalsy();
+	expect(mockedAddItem).toHaveBeenCalledWith(
+		expect.objectContaining({ type, clientId: 3, clientName: 'Client', parentId: undefined })
+	);
+});
+
+it.each([{ type: 'FEATURE', clientId: 3 }, { type: 'PROJECT' }, { type: 'UNKNOWN', clientId: 3 }])(
+	'rejects an invalid top-level request %o',
+	async (args) => {
+		const response = await addItem({ ...args, name: 'No' });
+		expect(response.error ?? response.result?.isError).toBeTruthy();
+		expect(mockedAddItem).not.toHaveBeenCalled();
+	}
+);
+
+it('rejects an unknown client', async () => {
+	mockedGetClientName.mockRejectedValue(new Error('Client not found'));
+	const response = await addItem({ type: 'PROJECT', clientId: 999, name: 'No' });
+	expect(response.result.isError).toBe(true);
 	expect(mockedAddItem).not.toHaveBeenCalled();
 });
 
-it('requires stories to be under features even when the shared mapping allows another parent', async () => {
+it.each([
+	{ type: 'EPIC' },
+	{ type: 'EPIC', customFields: { rank: 'first' } },
+	{ type: 'STORY', customFields: { points: 4 } },
+	{ type: 'STORY', customFields: { secret: 'x' } },
+	{ type: 'STORY', clientId: 4 }
+])('rejects invalid child data %o', async (args) => {
 	mockedWorkItemExists.mockResolvedValue(true);
-	mockedGetItem.mockResolvedValue({
-		id: 7,
-		name: 'Project',
-		type: 'PROJECT',
-		status: 'NEW',
-		clientId: 3,
-		clientName: 'Client',
-		customFields: {}
-	});
-	const response = await result(
-		await POST({
-			request: request(`Bearer ${token}`, 'add_work_item', {
-				type: 'STORY',
-				parentId: 7,
-				name: 'No'
-			})
-		} as never)
-	);
+	mockedGetItem.mockResolvedValue(parentOfType('FEATURE'));
+	const response = await addItem({ ...args, parentId: 7, name: 'No' });
 	expect(response.result.isError).toBe(true);
 	expect(mockedAddItem).not.toHaveBeenCalled();
 });
